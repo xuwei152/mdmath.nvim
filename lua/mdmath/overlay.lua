@@ -5,12 +5,25 @@ local uv = vim.uv
 local Equation = require'mdmath.Equation'
 local config = require'mdmath.config'.opts
 
+local inline_lang = 'markdown_inline'
+local latex_query = ts.query.parse(inline_lang, '(latex_block) @block')
+
 local augroup = nvim.create_augroup('MdMathManager', {clear = true})
 
 local M = {}
 local buffers = {}
+local cursor_autocmds = {'CursorMoved', 'CursorMovedI'}
 
 local Buffer = util.class 'Buffer'
+
+local function reuse_equation(old_equations, sr, sc, text)
+    for key, eq in ipairs(old_equations) do
+        if eq ~= 0 and eq.valid and eq.pos[1] == sr and eq.pos[2] == sc and eq.text == text then
+            old_equations[key] = 0
+            return eq
+        end
+    end
+end
 
 -- FIX: Temporary workaround before NeoVim 0.12
 local function get_parser(bufnr, lang)
@@ -46,6 +59,16 @@ function Buffer:_init(bufnr)
             self:reset_timer()
         end
     })
+
+    if config.preview == 'cursor' then
+        nvim.create_autocmd(cursor_autocmds, {
+            buffer = bufnr,
+            group = augroup,
+            callback = function()
+                self:reset_timer()
+            end
+        })
+    end
 
     -- FIX: Is this the best way to handle this?
     nvim.create_autocmd({'VimLeave'}, {
@@ -108,6 +131,11 @@ function Buffer:attach()
 end
 
 function Buffer:parse_view()
+    if config.preview == 'cursor' then
+        self:parse_cursor()
+        return
+    end
+
     local start_row, end_row = util.get_current_view()
     self:parse(start_row, end_row)
 end
@@ -121,28 +149,18 @@ function Buffer:parse(start_row, end_row)
     parser:parse({start_row, end_row})
 
     -- FIX: Almost sure we can move this block to initialization
-    local inline_lang = 'markdown_inline'
     local inlines = parser:children()[inline_lang]
     if not inlines then
         return nil
     end
-    local query = vim.treesitter.query.parse(inline_lang, '(latex_block) @block')
 
     local old_equations = self.equations
     local equations = {}
 
     local function process_equation(sr, sc, er, ec, text)
         -- FIXME: Iterating over all equations is not efficient, we can use a hash table
-        local equation = nil
-        for key, eq in ipairs(old_equations) do
-            if eq ~= 0 and eq.valid and eq.pos[1] == sr and eq.pos[2] == sc and eq.text == text then
-                equation = eq
-                old_equations[key] = 0
-                break
-            end
-        end
-
-        equation = equation or Equation.new(bufnr, sr, sc, text)
+        local equation = reuse_equation(old_equations, sr, sc, text)
+            or Equation.new(bufnr, sr, sc, text)
         if equation then
             table.insert(equations, equation)
         end
@@ -151,9 +169,9 @@ function Buffer:parse(start_row, end_row)
     local function get_queries(tree)
         local root = tree:root()
 
-        for _, node in query:iter_captures(root, 0, start_row, end_row) do
+        for _, node in latex_query:iter_captures(root, 0, start_row, end_row) do
             local sr, sc, er, ec = node:range()
-            local value = ts.get_node_text(node, 0)
+            local value = ts.get_node_text(node, bufnr)
 
             process_equation(sr, sc, er, ec, value)
         end
@@ -168,6 +186,59 @@ function Buffer:parse(start_row, end_row)
                 -- add equations out of the range
                 table.insert(equations, eq)
             end
+        end
+    end
+
+    self.equations = equations
+end
+
+function Buffer:parse_cursor()
+    if nvim.get_current_buf() ~= self.bufnr then
+        return
+    end
+
+    local row, col = util.get_cursor()
+    self.parser:parse({row, row + 1})
+
+    local inlines = self.parser:children()[inline_lang]
+    if not inlines then
+        if #self.equations > 0 then
+            self:clear(false)
+        end
+        return
+    end
+
+    local target = nil
+    inlines:for_each_tree(function(tree)
+        if target then
+            return
+        end
+        local node = tree:root():named_descendant_for_range(row, col, row, col)
+        while node do
+            if node:type() == 'latex_block' then
+                target = node
+                return
+            end
+            node = node:parent()
+        end
+    end)
+
+    local old_equations = self.equations
+    local equations = {}
+
+    if target then
+        local sr, sc = target:range()
+        local text = ts.get_node_text(target, self.bufnr)
+        local equation = reuse_equation(old_equations, sr, sc, text)
+            or Equation.new(self.bufnr, sr, sc, text)
+        if equation then
+            table.insert(equations, equation)
+        end
+    end
+
+    for _, eq in ipairs(old_equations) do
+        if eq ~= 0 and eq.valid then
+            eq:invalidate()
         end
     end
 

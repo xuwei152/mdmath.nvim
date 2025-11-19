@@ -69,6 +69,9 @@ opts = {
     dynamic_scale = 1.0,
     -- Interval between updates (milliseconds).
     update_interval = 400,
+    -- Preview strategy: 'viewport' renders everything on screen, 'cursor' only renders
+    -- the math block under the cursor.
+    preview = 'viewport',
 
     -- Internal scale of the equation images, increase to prevent blurry images when increasing terminal
     -- font, high values may produce aliased images.

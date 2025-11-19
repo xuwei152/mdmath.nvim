@@ -14,6 +14,9 @@ local default_opts = {
     dynamic_scale = 1.0,
     -- Interval between updates (milliseconds).
     update_interval = 400,
+    -- Preview strategy: 'viewport' renders everything on screen, 'cursor' only renders
+    -- the math block under the cursor.
+    preview = 'viewport',
 
     -- Internal scale of the equation images, increase to prevent blurry images when increasing terminal
     -- font, high values may produce aliased images.
@@ -62,6 +65,9 @@ function M.validate()
         dynamic = {opts.dynamic, 'boolean'},
         dynamic_scale = {opts.dynamic_scale, 'number'},
         internal_scale = {opts.internal_scale, 'number'},
+        preview = {opts.preview, function(value)
+            return value == 'viewport' or value == 'cursor'
+        end, "preview must be 'viewport' or 'cursor'"},
     }
 
     opts.foreground = require'mdmath.util'.hl_as_hex(opts.foreground)
