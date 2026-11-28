@@ -224,7 +224,7 @@ do
 end
 
 -- TODO: This can be done once instead of every redraw
-local function opts2extmark(opts, row, col)
+local function opts2extmark(opts, row, col, conceal_active)
     if opts.lines then
         local extmarks = {}
 
@@ -267,18 +267,40 @@ local function opts2extmark(opts, row, col)
         end
         return extmarks, true
     else
-        local data = {
-            virt_text = { { opts.text[1], opts.color } },
-            virt_text_pos = opts.text_pos,
-            virt_text_hide = true,
-            ephemeral = false,
-            undo_restore = false,
-        }
-        return { {
-            data = data,
+        local extmarks = {}
+
+        -- When conceal is active the equation source can be displayed with fewer
+        -- cells than its byte width (e.g. treesitter/syntax conceals the '$'
+        -- delimiters). Painting the placeholders as an overlay would then cover
+        -- the characters that follow the equation, so conceal the source
+        -- ourselves and insert the placeholders inline instead.
+        local concealed = (opts.conceal and conceal_active) and (col + opts.text[2]) or nil
+
+        if concealed then
+            table.insert(extmarks, {
+                data = {
+                    end_col = concealed,
+                    conceal = '',
+                    ephemeral = false,
+                    undo_restore = false,
+                },
+                row = row,
+                col = col,
+            })
+        end
+
+        table.insert(extmarks, {
+            data = {
+                virt_text = { { opts.text[1], opts.color } },
+                virt_text_pos = concealed and 'inline' or opts.text_pos,
+                virt_text_hide = true,
+                ephemeral = false,
+                undo_restore = false,
+            },
             row = row,
             col = col
-        } }, false
+        })
+        return extmarks, false
     end
 end
 
@@ -331,7 +353,13 @@ function Mark:_draw(visible)
         return
     end
 
-    local extmarks, lines = opts2extmark(self.opts, row, col)
+    local conceal_active = false
+    if self.opts.conceal then
+        local ok, level = pcall(nvim.get_option_value, 'conceallevel', { win = self.win })
+        conceal_active = ok and level and level >= 2
+    end
+
+    local extmarks, lines = opts2extmark(self.opts, row, col, conceal_active)
 
     for i, extmark in ipairs(extmarks) do
         local id = nvim.buf_set_extmark(self.bufnr, ns, extmark.row, extmark.col, extmark.data)
@@ -341,6 +369,16 @@ end
 
 function Mark:flush(hidden)
     local visible = not hidden and self.visible
+
+    -- Conceal is not applied to the cursor line, so an inline mark would show
+    -- the image together with the (now visible) source text. Hide it there.
+    if visible and self.opts.conceal and self.win and nvim.win_is_valid(self.win) then
+        local ok, level = pcall(nvim.get_option_value, 'conceallevel', { win = self.win })
+        if ok and level and level >= 2 and nvim.win_get_cursor(self.win)[1] - 1 == self.pos[1] then
+            visible = false
+        end
+    end
+
     if visible ~= self.render_visible then
         local ok, err = pcall(self._draw, self, visible)
         if not ok then
@@ -390,7 +428,7 @@ do
                 return false
             end
         end,
-        on_win = function(_, _, bufnr, top, bot)
+        on_win = function(_, winid, bufnr, top, bot)
             buffer = rawget(buffers, bufnr)
             if not buffer then
                 return false
@@ -402,6 +440,7 @@ do
                 local lrow = self.pos[1] + self.num_lines - 1
 
                 if top <= lrow and frow <= bot then
+                    self.win = winid
                     self:flush(not buffer._show)
                 end
             end

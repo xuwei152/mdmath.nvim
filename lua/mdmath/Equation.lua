@@ -90,6 +90,10 @@ function Equation:_create(res, err)
                     text = { text, self.text:len() },
                     color = color,
                     text_pos = 'overlay',
+                    -- Let the mark hide the source itself when conceal is active,
+                    -- otherwise concealed '$' delimiters shift the rest of the
+                    -- line under the overlay.
+                    conceal = true,
                 })
                 self.image = image
                 self.created = true
